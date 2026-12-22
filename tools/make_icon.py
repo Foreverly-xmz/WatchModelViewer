@@ -80,16 +80,17 @@ near = V > 0
 paint(img, ring_colour, cover(ring) * ~near)
 
 # 2. The cube. Three faces, each with its own gentle gradient.
-A = 188                       # distance from centre to a flat side
-cube = hexagon(X, Y, A, 24)
+A = 184                       # distance from centre to a flat side
+CY = Y + 26                  # raised a little, so the ring hides its bottom corner
+cube = hexagon(X, CY, A, 24)
 side = A * 2 / 3 ** 0.5       # edge length of the cube
-top = Y < -np.abs(X) * 0.57735
+top = CY < -np.abs(X) * 0.57735
 left = ~top & (X < 0)
-t = (Y + side) / (2 * side)
+t = (CY + side) / (2 * side)
 faces = np.where(top[..., None], ramp(t, (0, "ffffff"), (0.5, "ffe9a3")),
                  np.where(left[..., None], ramp(t, (0.25, "ffd05a"), (1, "f39c12")),
                           ramp(t, (0.25, "dc890f"), (1, "9c5204"))))
-paint(img, rgb("000000"), 0.5 * soft(hexagon(X, Y - 22, A, 24), 40))
+paint(img, rgb("000000"), 0.5 * soft(hexagon(X, CY - 22, A, 24), 40))
 paint(img, faces, cover(cube))
 
 # 3. The near half of the ring crosses in front, with a soft shadow on the cube.
