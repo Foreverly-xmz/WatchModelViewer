@@ -1,0 +1,3 @@
+newmtl robot_texture
+Kd 1 1 1
+map_Kd robot.png

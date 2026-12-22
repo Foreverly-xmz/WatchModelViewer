@@ -1,0 +1,10 @@
+#!/bin/sh
+# One-command publish:  ./publish-model path/to/model.obj
+# Converts a Blockbench OBJ export, updates published/latest.json and pushes to GitHub.
+# Extra options (e.g. --name "Robot", --no-push) are passed straight through.
+cd "$(dirname "$0")" || exit 1
+if [ $# -eq 0 ]; then
+  echo "Usage: ./publish-model path/to/model.obj [--name \"Display name\"] [--no-push]"
+  exit 1
+fi
+exec python3 tools/publish_model.py publish "$@"
