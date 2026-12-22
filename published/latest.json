@@ -1,8 +1,8 @@
 {
-  "name": "Bolt the robot",
-  "version": "0bb5b992c899167a",
-  "publishedAt": "2026-12-22T04:35:03Z",
-  "url": "models/bolt-the-robot-0bb5b992c899167a.watchmodel.json",
-  "size": 17332,
-  "sha256": "0bb5b992c899167acb57b18ce30eebc03a74ad3e9476f1227f1d923cda6364d5"
+  "name": "Blue torch",
+  "version": "ad965cc75d314817",
+  "publishedAt": "2026-12-22T04:52:17Z",
+  "url": "models/blue-torch-ad965cc75d314817.watchmodel.json",
+  "size": 10633,
+  "sha256": "ad965cc75d3148173f512652a9073698b35a3e291b2e4815517b787c60b8e9a3"
 }
