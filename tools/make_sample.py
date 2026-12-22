@@ -143,5 +143,6 @@ def make_icon():
 
 if __name__ == "__main__":
     write_obj()
-    make_icon()
-    print(f"Wrote sample to {OUT} and the app icon.")
+    # The app icon now comes from tools/make_icon.py (gold HUD design), so the old
+    # robot icon is no longer written here. make_icon() is kept only for reference.
+    print(f"Wrote sample to {OUT}.")
