@@ -1,6 +1,7 @@
 // WatchModelViewerApp.swift
 // App entry point. Every time the app comes to the screen it checks for a newer
-// model. It only downloads when the published version actually changed.
+// model, and keeps checking every few seconds while it stays on screen.
+// It only downloads when the published version actually changed.
 
 import SwiftUI
 
@@ -15,7 +16,12 @@ struct WatchModelViewerApp: App {
                 .environmentObject(store)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { store.refresh() }
+            if phase == .active {
+                store.refresh()
+                store.startPolling()
+            } else {
+                store.stopPolling()  // wrist down or app closed: stop to save battery
+            }
         }
     }
 }

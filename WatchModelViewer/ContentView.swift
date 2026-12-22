@@ -21,7 +21,11 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .bottom) { statusBadge }
-        .task { store.refresh() }  // first launch
+        .overlay(alignment: .top) { arrivalBanner }
+        .task {  // first launch
+            store.refresh()
+            store.startPolling()
+        }
     }
 
     /// Small status line at the bottom: spinner while checking, text if it failed.
@@ -48,6 +52,25 @@ struct ContentView: View {
                         if !Task.isCancelled { store.errorMessage = nil }
                     }
             }
+        }
+    }
+}
+
+extension ContentView {
+    /// "New: Librarian hat" at the top for 2 seconds when a new model arrives.
+    @ViewBuilder
+    fileprivate var arrivalBanner: some View {
+        if let name = store.justArrived {
+            Text("New: \(name)")
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.green.opacity(0.85), in: Capsule())
+                .transition(.opacity)
+                .task(id: name) {
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { store.justArrived = nil }
+                }
         }
     }
 }

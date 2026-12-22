@@ -128,8 +128,11 @@ without a password. Anyone with the link could see your published models.
    ./publish-model ~/Desktop/my-export/name.obj --name "My Model"
    ```
    (You can also pass the folder instead of the `.obj` file.)
-3. Open the app on the watch. A small spinner shows at the bottom while it checks, then the
-   new model appears. GitHub's cache can take **up to ~5 minutes** to serve the new file.
+3. Open the app on the watch (or just keep it open). While it's on screen it checks every
+   3 seconds, and the new model usually appears within about a minute of the push, with a
+   green "New: <name>" banner. It asks GitHub's API (always fresh) about once a minute, which
+   keeps it under GitHub's free limit of 60 questions an hour, and checks the raw file
+   (cached for up to 5 minutes) in between.
 
 Useful extras:
 - `./publish-model … --no-push` updates `published/` but doesn't upload, so you can look first.
@@ -161,7 +164,7 @@ with a plain-English `error:` line on failure.
 | "Could not launch… untrusted developer" | iPhone: Settings > General > VPN & Device Management > Trust. |
 | App won't open after a week | Free account limit. Press ▶ in Xcode again. |
 | Watch stuck on "Preparing…" in Xcode | Keep the watch unlocked and on the charger, iPhone and Mac on the same Wi-Fi. Restart all three if it's still stuck after 10 minutes. |
-| Watch keeps showing the old model | Wait 5 minutes (GitHub cache), then close and reopen the app. Check `published/latest.json` on github.com changed. |
+| Watch keeps showing the old model | The watch is probably offline: keep the iPhone nearby with Bluetooth on, or put the watch on Wi-Fi. Check `published/latest.json` on github.com changed. |
 | "Nothing published yet." | The URL in `Config.swift` doesn't match your repo, or the repo is private. |
 | Texture looks upside-down or scrambled | Tell Claude. The converter flips the texture's V coordinate, and that's a one-line change in `tools/publish_model.py`. |
 | Texture looks blurry | It shouldn't. Filtering is set to nearest in `ModelScene.swift` (`makeMaterial`). |

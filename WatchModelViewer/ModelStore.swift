@@ -4,6 +4,8 @@
 //   2. Download latest.json. If its version differs from the cached one,
 //      download the new model, check it, save it, and show it.
 //   3. If anything fails, keep showing what we have and display a short message.
+//   4. While the app is on screen, quietly repeat step 2 every few seconds, so a
+//      newly published model appears without reopening the app.
 
 import Foundation
 import SwiftUI
@@ -22,6 +24,15 @@ final class ModelStore: ObservableObject {
     @Published var errorMessage: String?
     /// True once we have looked in the cache, so the UI can tell "loading" from "empty".
     @Published private(set) var didLoadCache = false
+    /// Name of a model that just arrived; the UI shows it briefly ("New: Librarian hat").
+    @Published var justArrived: String?
+
+    /// ETag from GitHub's API for latest.json. Sending it back lets GitHub answer
+    /// "304 Not Modified" (no body, and free) when nothing changed.
+    private var manifestETag: String?
+    /// The version currently on screen, kept in memory so polling doesn't read the disk.
+    private var shownVersion: String?
+    private var pollTask: Task<Void, Never>?
 
     // MARK: Cache location
     // Files live in the app's private Application Support folder on the watch.
@@ -52,13 +63,37 @@ final class ModelStore: ObservableObject {
         }
         guard !isChecking else { return }  // one check at a time
         isChecking = true
-        Task { await checkForUpdate() }
+        Task { await checkForUpdate(quiet: false) }
+    }
+
+    /// Keep checking every `Config.pollInterval` seconds while the app is on screen.
+    /// These checks are "quiet": no spinner, and no error message every few seconds.
+    func startPolling() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Config.pollInterval))
+                guard let self, !Task.isCancelled else { return }
+                if !self.isChecking {
+                    self.isChecking = true
+                    await self.checkForUpdate(quiet: true)
+                }
+            }
+        }
+    }
+
+    /// Stop checking when the app leaves the screen (saves battery).
+    func stopPolling() {
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     private func loadCachedOrSample() {
         if let data = try? Data(contentsOf: cachedModelURL),
            let model = try? WatchModel.decode(from: data) {
-            current = LoadedModel(model: model, version: cachedManifest()?.version ?? "cached")
+            let version = cachedManifest()?.version ?? "cached"
+            current = LoadedModel(model: model, version: version)
+            shownVersion = version
             return
         }
         if Config.useBundledSampleAsFallback,
@@ -76,15 +111,19 @@ final class ModelStore: ObservableObject {
 
     // MARK: Update check
 
-    private func checkForUpdate() async {
+    private func checkForUpdate(quiet: Bool) async {
         defer { isChecking = false }
 
         do {
-            let manifest = try await fetchManifest()
+            // nil means GitHub said "nothing changed since last time".
+            guard let manifest = try await fetchManifest() else {
+                if !quiet { errorMessage = nil }
+                return
+            }
 
             // Same version as the one on the watch: nothing to download.
-            if manifest.version == cachedManifest()?.version {
-                errorMessage = nil
+            if manifest.version == shownVersion {
+                if !quiet { errorMessage = nil }
                 return
             }
 
@@ -99,19 +138,78 @@ final class ModelStore: ObservableObject {
             try data.write(to: cachedModelURL, options: .atomic)
             try JSONEncoder().encode(manifest).write(to: cachedManifestURL, options: .atomic)
 
+            let isUpdate = current != nil  // something was already on screen
             current = LoadedModel(model: model, version: manifest.version)
+            shownVersion = manifest.version
             errorMessage = nil
+            if isUpdate { justArrived = manifest.name }
         } catch {
-            errorMessage = Self.friendlyMessage(for: error, haveModel: current != nil)
+            // A quiet background check stays quiet; the next one will try again.
+            if !quiet {
+                errorMessage = Self.friendlyMessage(for: error, haveModel: current != nil)
+            }
         }
     }
 
-    private func fetchManifest() async throws -> Manifest {
-        // The "?t=" part makes GitHub's cache hand us a fresh copy.
-        var components = URLComponents(url: Config.manifestURL, resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970)))]
-        let data = try await download(components.url!)
-        return try JSONDecoder().decode(Manifest.self, from: data)
+    /// When we last asked GitHub's API. Without a login GitHub allows about 60 API
+    /// questions an hour (even "nothing changed" answers count), so we ask the API at
+    /// most once every `Config.apiInterval` seconds and use the raw file in between.
+    private var lastAPICheck: Date = .distantPast
+    /// If GitHub says we've used up the hourly limit, don't ask the API again until this time.
+    private var apiBlockedUntil: Date = .distantPast
+    /// publishedAt of the newest manifest seen, so an old copy never replaces a newer model.
+    private var newestPublishedAt: String?
+
+    /// Gets latest.json. Returns nil if it hasn't changed (or is older than what we have).
+    private func fetchManifest() async throws -> Manifest? {
+        let now = Date()
+        if now >= apiBlockedUntil, now.timeIntervalSince(lastAPICheck) >= Config.apiInterval {
+            lastAPICheck = now
+            // 1. GitHub's API: always up to date.
+            var request = URLRequest(url: Config.manifestAPIURL)
+            request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+            if let etag = manifestETag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+            do {
+                let (data, response) = try await session.data(for: request)
+                if let http = response as? HTTPURLResponse {
+                    noteRateLimit(http)
+                    if http.statusCode == 304 { return nil }
+                    if (200..<300).contains(http.statusCode) {
+                        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
+                        manifestETag = http.value(forHTTPHeaderField: "ETag")
+                        return accept(manifest)
+                    }
+                }
+                // Any other answer (for example the hourly limit): fall through to plan B.
+            } catch let error as URLError {
+                throw error  // offline or timed out: plan B would fail too
+            } catch {
+                // Unexpected reply from the API: try plan B.
+            }
+        }
+
+        // 2. Plan B: the raw file. Can be up to 5 minutes old, but has no hourly limit.
+        let data = try await download(Config.manifestURL)
+        return accept(try JSONDecoder().decode(Manifest.self, from: data))
+    }
+
+    /// Ignore a manifest that is older than one we've already seen (the raw file can lag).
+    private func accept(_ manifest: Manifest) -> Manifest? {
+        if let seen = newestPublishedAt, let new = manifest.publishedAt, new < seen { return nil }
+        if let new = manifest.publishedAt { newestPublishedAt = new }
+        return manifest
+    }
+
+    /// If GitHub says the hourly limit is (nearly) used up, pause API checks until it resets.
+    private func noteRateLimit(_ http: HTTPURLResponse) {
+        let remaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining").flatMap(Int.init)
+        let limited = http.statusCode == 403 || http.statusCode == 429 || (remaining ?? 99) <= 2
+        guard limited else { return }
+        if let reset = http.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(TimeInterval.init) {
+            apiBlockedUntil = Date(timeIntervalSince1970: reset)
+        } else {
+            apiBlockedUntil = Date().addingTimeInterval(15 * 60)
+        }
     }
 
     private func download(_ url: URL) async throws -> Data {
