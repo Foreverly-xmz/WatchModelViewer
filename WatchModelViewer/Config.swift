@@ -15,24 +15,23 @@ enum Config {
     static let manifestURL = URL(string:
         "https://raw.githubusercontent.com/Foreverly-xmz/WatchModelViewer/main/published/latest.json")!
 
-    /// The same latest.json, read through GitHub's API instead of raw.githubusercontent.com.
+    /// GitHub's list of branches and their newest commit IDs. This is what `git` itself asks
+    /// for before a pull, so it is always up to date and only about 400 bytes.
     ///
-    /// Why: raw.githubusercontent.com is cached for up to 5 minutes (and ignores "?t=" tricks),
-    /// so a freshly published model could take 5 minutes to show up. The API is up to date
-    /// within a second or two, but without a login GitHub allows only about 60 API questions an
-    /// hour (tested: even "no change" answers count). So the app asks the API at most once every
-    /// `apiInterval` seconds and checks the raw file in between. If the API ever refuses, the app
-    /// uses `manifestURL` until the limit resets.
-    static let manifestAPIURL = URL(string:
-        "https://api.github.com/repos/Foreverly-xmz/WatchModelViewer/contents/published/latest.json?ref=main")!
+    /// Why not just read `manifestURL`? That address can be up to 5 minutes old. And GitHub's
+    /// API allows only 60 questions an hour without a login. So the app asks here "is there a
+    /// new commit?", and if so reads latest.json from that exact commit, which is never old.
+    static let branchListURL = URL(string:
+        "https://github.com/Foreverly-xmz/WatchModelViewer.git/info/refs?service=git-upload-pack")!
+
+    /// latest.json exactly as it was in one commit.
+    static func manifestURL(atCommit commit: String) -> URL {
+        URL(string: "https://raw.githubusercontent.com/Foreverly-xmz/WatchModelViewer/\(commit)/published/latest.json")!
+    }
 
     /// While the app is on screen, check for a new model this often (seconds).
     /// Each check is a tiny request; a new model downloads only when the version changes.
-    static let pollInterval: TimeInterval = 3
-
-    /// Ask GitHub's API (the always-fresh source) at most this often (seconds).
-    /// 65 s keeps the watch under GitHub's 60-an-hour limit, so a new model shows up within about a minute.
-    static let apiInterval: TimeInterval = 65
+    static let pollInterval: TimeInterval = 5
 
     /// Shown when nothing has been downloaded yet, so Phase 1 works with no internet.
     /// Set to false to see the "no model yet" screen instead.

@@ -27,9 +27,9 @@ final class ModelStore: ObservableObject {
     /// Name of a model that just arrived; the UI shows it briefly ("New: Librarian hat").
     @Published var justArrived: String?
 
-    /// ETag from GitHub's API for latest.json. Sending it back lets GitHub answer
-    /// "304 Not Modified" (no body, and free) when nothing changed.
-    private var manifestETag: String?
+    /// The GitHub commit (a save point with its own ID) we last finished checking.
+    /// While the newest commit is still this one, there is nothing to download.
+    private var checkedCommit: String?
     /// The version currently on screen, kept in memory so polling doesn't read the disk.
     private var shownVersion: String?
     private var pollTask: Task<Void, Never>?
@@ -115,19 +115,21 @@ final class ModelStore: ObservableObject {
         defer { isChecking = false }
 
         do {
-            // nil means GitHub said "nothing changed since last time".
-            guard let manifest = try await fetchManifest() else {
+            // nil means nothing was pushed to GitHub since the last check.
+            guard let latest = try await fetchLatest() else {
                 if !quiet { errorMessage = nil }
                 return
             }
+            let manifest = latest.manifest
 
             // Same version as the one on the watch: nothing to download.
             if manifest.version == shownVersion {
+                checkedCommit = latest.commit
                 if !quiet { errorMessage = nil }
                 return
             }
 
-            let modelURL = URL(string: manifest.url, relativeTo: Config.manifestURL)!.absoluteURL
+            let modelURL = URL(string: manifest.url, relativeTo: latest.source)!.absoluteURL
             let data = try await download(modelURL)
             if let expected = manifest.size, expected != data.count { throw ModelError.sizeMismatch }
             let model = try WatchModel.decode(from: data)  // never cache a broken file
@@ -141,6 +143,8 @@ final class ModelStore: ObservableObject {
             let isUpdate = current != nil  // something was already on screen
             current = LoadedModel(model: model, version: manifest.version)
             shownVersion = manifest.version
+            // Only now, after everything worked. If a step above fails, the next check retries it.
+            checkedCommit = latest.commit
             errorMessage = nil
             if isUpdate { justArrived = manifest.name }
         } catch {
@@ -151,65 +155,53 @@ final class ModelStore: ObservableObject {
         }
     }
 
-    /// When we last asked GitHub's API. Without a login GitHub allows about 60 API
-    /// questions an hour (even "nothing changed" answers count), so we ask the API at
-    /// most once every `Config.apiInterval` seconds and use the raw file in between.
-    private var lastAPICheck: Date = .distantPast
-    /// If GitHub says we've used up the hourly limit, don't ask the API again until this time.
-    private var apiBlockedUntil: Date = .distantPast
-    /// publishedAt of the newest manifest seen, so an old copy never replaces a newer model.
-    private var newestPublishedAt: String?
+    /// latest.json, plus where it came from.
+    private struct Latest {
+        let manifest: Manifest
+        let source: URL       // model links in the manifest are relative to this
+        let commit: String?   // nil when it came from the backup address
+    }
 
-    /// Gets latest.json. Returns nil if it hasn't changed (or is older than what we have).
-    private func fetchManifest() async throws -> Manifest? {
-        let now = Date()
-        if now >= apiBlockedUntil, now.timeIntervalSince(lastAPICheck) >= Config.apiInterval {
-            lastAPICheck = now
-            // 1. GitHub's API: always up to date.
-            var request = URLRequest(url: Config.manifestAPIURL)
-            request.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
-            if let etag = manifestETag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let http = response as? HTTPURLResponse {
-                    noteRateLimit(http)
-                    if http.statusCode == 304 { return nil }
-                    if (200..<300).contains(http.statusCode) {
-                        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
-                        manifestETag = http.value(forHTTPHeaderField: "ETag")
-                        return accept(manifest)
-                    }
-                }
-                // Any other answer (for example the hourly limit): fall through to plan B.
-            } catch let error as URLError {
-                throw error  // offline or timed out: plan B would fail too
-            } catch {
-                // Unexpected reply from the API: try plan B.
-            }
+    /// Gets latest.json. Returns nil if nothing was pushed since the last check.
+    private func fetchLatest() async throws -> Latest? {
+        // 1. Ask for the newest commit ID, then read latest.json from exactly that commit.
+        do {
+            let commit = try await newestCommit()
+            if commit == checkedCommit { return nil }
+            let source = Config.manifestURL(atCommit: commit)
+            let data = try await download(source)
+            let manifest = try JSONDecoder().decode(Manifest.self, from: data)
+            return Latest(manifest: manifest, source: source, commit: commit)
+        } catch let error as URLError {
+            throw error  // offline or timed out: the backup would fail too
+        } catch {
+            // Unexpected answer: use the backup below.
         }
 
-        // 2. Plan B: the raw file. Can be up to 5 minutes old, but has no hourly limit.
+        // 2. Backup: the plain address. It can be up to 5 minutes old, so ignore it if
+        //    it is older than the model we already have.
         let data = try await download(Config.manifestURL)
-        return accept(try JSONDecoder().decode(Manifest.self, from: data))
-    }
-
-    /// Ignore a manifest that is older than one we've already seen (the raw file can lag).
-    private func accept(_ manifest: Manifest) -> Manifest? {
-        if let seen = newestPublishedAt, let new = manifest.publishedAt, new < seen { return nil }
-        if let new = manifest.publishedAt { newestPublishedAt = new }
-        return manifest
-    }
-
-    /// If GitHub says the hourly limit is (nearly) used up, pause API checks until it resets.
-    private func noteRateLimit(_ http: HTTPURLResponse) {
-        let remaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining").flatMap(Int.init)
-        let limited = http.statusCode == 403 || http.statusCode == 429 || (remaining ?? 99) <= 2
-        guard limited else { return }
-        if let reset = http.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(TimeInterval.init) {
-            apiBlockedUntil = Date(timeIntervalSince1970: reset)
-        } else {
-            apiBlockedUntil = Date().addingTimeInterval(15 * 60)
+        let manifest = try JSONDecoder().decode(Manifest.self, from: data)
+        if let have = cachedManifest()?.publishedAt, let new = manifest.publishedAt, new < have {
+            return nil
         }
+        return Latest(manifest: manifest, source: Config.manifestURL, commit: nil)
+    }
+
+    /// The ID of the newest commit on the main branch.
+    /// GitHub answers with a few lines of text; the one we want looks like
+    ///   003d<40-character commit ID> refs/heads/main
+    private func newestCommit() async throws -> String {
+        let data = try await download(Config.branchListURL)
+        let text = String(decoding: data, as: UTF8.self)
+        guard let end = text.range(of: " refs/heads/main")?.lowerBound else {
+            throw ModelError.invalidFile("GitHub did not list the main branch")
+        }
+        let commit = String(text[..<end].suffix(40))
+        guard commit.count == 40, commit.allSatisfy(\.isHexDigit) else {
+            throw ModelError.invalidFile("GitHub sent an unreadable commit ID")
+        }
+        return commit
     }
 
     private func download(_ url: URL) async throws -> Data {

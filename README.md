@@ -129,11 +129,10 @@ without a password. Anyone with the link could see your published models.
    ./publish-model ~/Desktop/my-export/name.obj --name "My Model"
    ```
    (You can also pass the folder instead of the `.obj` file.)
-3. Open the app on the watch (or just keep it open). While it's on screen it checks every
-   3 seconds, and the new model usually appears within about a minute of the push, with a
-   green "New: <name>" banner. It asks GitHub's API (always fresh) about once a minute, which
-   keeps it under GitHub's free limit of 60 questions an hour, and checks the raw file
-   (cached for up to 5 minutes) in between.
+3. Open Orbit on the watch (or just keep it open). While it's on screen it checks every
+   5 seconds, so a new model appears within several seconds of the push, with a green
+   "New: <name>" banner. It asks GitHub for the newest commit ID (always up to date, no
+   hourly limit like the API has) and reads `latest.json` from exactly that commit.
 
 Useful extras:
 - `./publish-model … --no-push` updates `published/` but doesn't upload, so you can look first.
