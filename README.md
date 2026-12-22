@@ -1,6 +1,6 @@
-# Watch Model Viewer (P.E.E.K)
+# Watch Model Viewer (Orbit)
 
-On the watch the app is called **P.E.E.K**, with a gold eye icon (drawn by
+On the watch the app is called **Orbit**, with a gold cube-and-ring icon (drawn by
 `tools/make_icon.py`). An Apple Watch app that shows a Blockbench model full screen. Drag to rotate, turn the
 Digital Crown to zoom, double-tap to reset. When you open the app, it checks for a newer
 model that your Mac published and downloads it only if it changed.

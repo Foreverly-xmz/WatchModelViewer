@@ -1,75 +1,114 @@
 #!/usr/bin/env python3
 """
-make_icon.py: draws the app icon, a glowing gold eye whose pupil is a small cube.
+make_icon.py: draws the Orbit app icon, a gold cube with a ring and a moon around it.
 
-Needs Pillow (the other tools don't):
-    python3 -m venv /tmp/iconvenv && /tmp/iconvenv/bin/pip install pillow
+Every shape is a distance formula rather than a drawn line, so edges come out
+perfectly smooth. It is drawn at double size and shrunk to 1024.
+Needs numpy and Pillow (the other tools don't):
+    python3 -m venv /tmp/iconvenv && /tmp/iconvenv/bin/pip install numpy pillow
     /tmp/iconvenv/bin/python tools/make_icon.py <output.png>
 """
-import math
 import sys
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+import numpy as np
+from PIL import Image
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "AppIcon.png"
-S = 2048            # draw at double size, then shrink for smooth edges
-C = S / 2
-GOLD, PALE = (255, 190, 50), (255, 232, 160)
+N = 2048
+px = 1024 / N
+Y, X = np.mgrid[0:N, 0:N].astype(np.float32)
+X, Y = (X + 0.5) * px - 512, (Y + 0.5) * px - 512  # centre is 0,0; units are icon pixels
 
 
-def layer():
-    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    return im, ImageDraw.Draw(im)
+def rgb(h):
+    return np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)], np.float32) / 255
 
 
-def eye_outline(half_w, half_h):
-    """Almond shape: a sine curve over the top, mirrored underneath."""
-    n = 1200
-    top = [(C - half_w + 2 * half_w * i / n,
-            C - half_h * math.sin(math.pi * i / n) ** 1.15) for i in range(n + 1)]
-    return top + [(x, 2 * C - y) for x, y in reversed(top)]
+def ramp(t, *stops):
+    """Smooth gradient: stops are (position, hex colour)."""
+    pos = [p for p, _ in stops]
+    cols = np.array([rgb(c) for _, c in stops])
+    return np.stack([np.interp(t, pos, cols[:, i]) for i in range(3)], -1).astype(np.float32)
 
 
-# Iris: a gold disc that darkens toward the rim, with fine spokes.
-iris, d = layer()
-R = 420
-for r in range(R, 0, -4):
-    t = r / R
-    d.ellipse([C - r, C - r, C + r, C + r],
-              fill=tuple(int(a * (1 - t) + b * t) for a, b in zip(GOLD, (96, 50, 6))) + (255,))
-for i in range(48):
-    a = math.radians(i * 7.5)
-    r1 = 395 if i % 2 else 350
-    d.line([C + 285 * math.cos(a), C + 285 * math.sin(a), C + r1 * math.cos(a), C + r1 * math.sin(a)],
-           fill=PALE + (170,), width=9)
-d.ellipse([C - R, C - R, C + R, C + R], outline=PALE + (255,), width=20)
-d.ellipse([C - 262, C - 262, C + 262, C + 262], fill=(14, 9, 4, 255), outline=GOLD + (255,), width=12)
+def cover(sd):
+    """Distance to shape edge -> smooth 0..1 coverage."""
+    return np.clip(0.5 - sd / px, 0, 1)
 
-# The eyelids hide the parts of the iris outside the almond.
-mask = Image.new("L", (S, S), 0)
-ImageDraw.Draw(mask).polygon(eye_outline(850, 480), fill=255)
-iris.putalpha(ImageChops.multiply(iris.getchannel("A"), mask))
 
-# Pupil: a solid cube seen from a corner, three shades of gold.
-art, d = layer()
-art.alpha_composite(iris)
-k = 200
-hexa = [(C + k * math.cos(math.radians(60 * i - 90)), C + k * math.sin(math.radians(60 * i - 90))) for i in range(6)]
-mid = (C, C)
-d.polygon([hexa[5], hexa[0], hexa[1], mid], fill=(255, 240, 185, 255))
-d.polygon([hexa[1], hexa[2], hexa[3], mid], fill=(205, 130, 24, 255))
-d.polygon([hexa[3], hexa[4], hexa[5], mid], fill=(250, 184, 48, 255))
+def soft(sd, blur):
+    """Same, but with a wide feathered edge (shadows and glows)."""
+    t = np.clip(0.5 - sd / (2 * blur), 0, 1)
+    return t * t * (3 - 2 * t)
 
-# Eyelid line: overlapping dots along the outline give a perfectly smooth stroke.
-for x, y in eye_outline(850, 480):
-    d.ellipse([x - 25, y - 25, x + 25, y + 25], fill=GOLD + (255,))
 
-# Near-black background, soft glow (blurred small, which is quick), then the art.
-img = Image.new("RGBA", (S, S), (9, 8, 10, 255))
-q = S // 8
-glow = art.resize((q, q), Image.BILINEAR).filter(ImageFilter.GaussianBlur(11)).resize((S, S), Image.BICUBIC)
-glow.putalpha(glow.getchannel("A").point(lambda v: int(v * 0.6)))
-img.alpha_composite(glow)
-img.alpha_composite(art)
-img.convert("RGB").resize((1024, 1024), Image.LANCZOS).save(OUT)
+def paint(img, colour, alpha):
+    img += (colour - img) * alpha[..., None]
+
+
+def hexagon(x, y, apothem, r):
+    """Cube outline (pointy-top hexagon) with corners rounded by r."""
+    h = apothem - r
+    p, q = np.abs(y), np.abs(x)
+    m = 2 * np.minimum(-0.8660254 * p + 0.5 * q, 0)
+    p, q = p + m * 0.8660254, q - m * 0.5
+    p, q = p - np.clip(p, -0.57735 * h, 0.57735 * h), q - h
+    return np.hypot(p, q) * np.sign(q) - r
+
+
+# Background: near-black, slightly lighter at the top, with a warm glow in the middle.
+img = ramp((Y + 512) / 1024, (0, "322a20"), (0.55, "16110c"), (1, "080605"))
+paint(img, rgb("d07a10"), 0.38 * np.exp(-(X ** 2 + Y ** 2) / 300 ** 2))
+
+# Orbit ring: a circle seen at an angle, so an ellipse, tilted up to the right.
+# U runs along the ring's long axis and V across it (V > 0 is the side nearest you).
+TILT = np.radians(-24)
+U = X * np.cos(TILT) + Y * np.sin(TILT)
+V = -X * np.sin(TILT) + Y * np.cos(TILT)
+RA, RB = 432, 152
+f = np.hypot(U / RA, V / RB)
+g = np.hypot(U / RA ** 2, V / RB ** 2) + 1e-9
+ring = np.abs(f * (f - 1) / g) - (20 + 10 * np.clip(V / RB, -1, 1))  # thicker up close
+ring_colour = ramp((U / RA + 1) / 2, (0, "e08a12"), (0.5, "ffc94a"), (1, "ffe39a"))
+# Fades smoothly from bright (near) to a deep bronze (far), so there is no visible seam.
+fade = np.clip((V / RB + 0.75) / 1.1, 0, 1)
+fade = (fade * fade * (3 - 2 * fade))[..., None]
+ring_colour = rgb("7a4408") * (1 - fade) + ring_colour * fade
+near = V > 0
+
+# 1. The far half of the ring, dimmer, passes behind the cube.
+paint(img, ring_colour, cover(ring) * ~near)
+
+# 2. The cube. Three faces, each with its own gentle gradient.
+A = 188                       # distance from centre to a flat side
+cube = hexagon(X, Y, A, 24)
+side = A * 2 / 3 ** 0.5       # edge length of the cube
+top = Y < -np.abs(X) * 0.57735
+left = ~top & (X < 0)
+t = (Y + side) / (2 * side)
+faces = np.where(top[..., None], ramp(t, (0, "ffffff"), (0.5, "ffe9a3")),
+                 np.where(left[..., None], ramp(t, (0.25, "ffd05a"), (1, "f39c12")),
+                          ramp(t, (0.25, "dc890f"), (1, "9c5204"))))
+paint(img, rgb("000000"), 0.5 * soft(hexagon(X, Y - 22, A, 24), 40))
+paint(img, faces, cover(cube))
+
+# 3. The near half of the ring crosses in front, with a soft shadow on the cube.
+shadow_v = V - 16
+fs = np.hypot(U / RA, shadow_v / RB)
+gs = np.hypot(U / RA ** 2, shadow_v / RB ** 2) + 1e-9
+paint(img, rgb("3a1c00"), 0.55 * soft(np.abs(fs * (fs - 1) / gs) - 24, 18) * near * cover(cube))
+paint(img, ring_colour, cover(ring) * near)
+
+# 4. The moon, riding the near side of the ring.
+a = np.radians(38)
+mu, mv = RA * np.cos(a), RB * np.sin(a)
+mx, my = mu * np.cos(TILT) - mv * np.sin(TILT), mu * np.sin(TILT) + mv * np.cos(TILT)
+moon = np.hypot(X - mx, Y - my) - 66
+paint(img, rgb("ffb52e"), 0.45 * soft(moon - 10, 60))
+paint(img, rgb("2a1300"), 0.7 * soft(np.hypot(X - mx, Y - my - 10) - 74, 20) * cover(ring) * near)  # shadow on the ring
+shade = np.hypot(X - mx + 20, Y - my + 24) / 100
+paint(img, ramp(shade, (0, "ffffff"), (0.45, "ffeaa8"), (1, "f5a91f")), cover(moon))
+
+out = Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8))
+out.resize((1024, 1024), Image.LANCZOS).save(OUT)
 print(f"Wrote {OUT}")
