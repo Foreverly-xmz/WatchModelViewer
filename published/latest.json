@@ -1,8 +1,8 @@
 {
-  "name": "Car",
-  "version": "eea8ddf70e908f09",
-  "publishedAt": "2026-12-24T02:16:20Z",
-  "url": "models/car-eea8ddf70e908f09.watchmodel.json",
-  "size": 78617,
-  "sha256": "eea8ddf70e908f0914b5164c8365949659466c2414cacb9ce9f6bc72e48e5442"
+  "name": "Teddy Bear",
+  "version": "0cb276f7fede6f73",
+  "publishedAt": "2026-12-24T02:21:07Z",
+  "url": "models/teddy-bear-0cb276f7fede6f73.watchmodel.json",
+  "size": 33970,
+  "sha256": "0cb276f7fede6f739fa73392f0cb78d6e53a61f7ae555b37929ff291ed94d210"
 }
